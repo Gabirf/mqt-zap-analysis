@@ -116,10 +116,11 @@ def plot_generator(csv_df, combined: bool = False):
     result: list[tuple] = list()
     for benchmark, rest in csv_df.groupby("benchmarks"):
         if combined:
-            fig, (ax, ax2) = plt.subplots(1, 2, figsize=(11, 3.8))
+            fig, (ax, ax2, ax3) = plt.subplots(1, 3, figsize=(11, 3.8))
         else:
             fig, ax = plt.subplots(figsize=(5.5, 3.5))
             fig2, ax2 = plt.subplots(figsize=(5.5, 3.5))
+            fig3, ax3 = plt.subplots(figsize=(5.5, 3.5))
 
         for compiler, group in rest.groupby("compiler"):
             ax.plot(
@@ -135,8 +136,15 @@ def plot_generator(csv_df, combined: bool = False):
                 label=f"{compiler}",
             )
 
-        """if benchmark in ("qft", "multiplier", "qaoa"):
-            ax.set_yscale("log")"""
+            ax3.plot(
+                group["qubits"],
+                group["fidelity"],
+                marker="o",
+                label=f"{compiler}",
+            )
+
+        if benchmark in ("qft", "multiplier", "qaoa"):
+            ax3.set_yscale("log")
 
         ax.set_xlabel(r"Qubits ($x$)")
         ax.set_title(f"{benchmark.upper()} - Transitions")
@@ -148,11 +156,16 @@ def plot_generator(csv_df, combined: bool = False):
         ax2.grid(True, linestyle="--", alpha=0.5)
         ax2.legend()
 
+        ax3.set_xlabel(r"Qubits ($x$)")
+        ax3.set_title(f"{benchmark.upper()} - Fidelity")
+        ax3.grid(True, linestyle="--", alpha=0.5)
+        ax3.legend()
+
         if combined:
             fig.tight_layout()
             result.append((benchmark, fig))
         else:
-            result.append((benchmark, fig, fig2))
+            result.append((benchmark, fig, fig2, fig3))
 
     return result
 
@@ -168,14 +181,17 @@ def plotter(csv, output_path: Path):
         }
     )
 
-    for benchmark, fig, fig2 in plot_generator(csv):
+    for benchmark, fig, fig2, fig3 in plot_generator(csv):
         filename = f"plot_{benchmark}_transitions.pgf".replace(" ", "_")
         filename2 = f"plot_{benchmark}_exectime.pgf".replace(" ", "_")
+        filename3 = f"plot_{benchmark}_fidelity.pgf".replace(" ", "_")
         fig.savefig(output_path / filename, bbox_inches="tight")
         fig2.savefig(output_path / filename2, bbox_inches="tight")
+        fig3.savefig(output_path / filename3, bbox_inches="tight")
 
         plt.close(fig)
         plt.close(fig2)
+        plt.close(fig3)
 
 
 def _render_monochrome_dots(image_path: Path, width: int = 34, threshold: int = 95) -> list[str]:

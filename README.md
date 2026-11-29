@@ -14,8 +14,11 @@ Benchmarking wrapper and utility scripts aiming at comparing zoned neutral-atom 
 ├── src/                # Python wrapper, translators, and benchmark runner
 ├── requirements.txt    # Pinned Python dependencies
 ├── setup.sh            # One-time environment and C++ submodule build script
-└── run.sh              # Script to simplify the user execution experience
+├── run.sh              # Script to simplify the user execution experience
+└── Results.ipynb       # Jupiter Notebook describing results and containing the code to create them.
 ```
+Results.ipynb
+[Results.ipynb](Results.ipynb)
 
 ## Prerequisites
 
@@ -28,10 +31,11 @@ Benchmarking wrapper and utility scripts aiming at comparing zoned neutral-atom 
 chmod +x setup.sh run.sh && ./setup.sh
 ```
 
-This will automatically load the git submodules and also generate the requirements.txt, so do not do this manually beforehand.
+This will automatically load the git submodules and also generate the requirements.txt, so do not do this manually beforehand. \
+If you recompile the C++ libraries run ``./setup.sh`` again, if it leads to an error this could be due to the current QMAP version not being up to date. 
+Please change ``mqt-bench==2.4.0`` to ``mqt-bench==2.3.0`` in [`requirements.txt`](requirements.txt).
 
 ## Usage
-
 Due to the number of configuration parameters required, edit the `main()` function in
 [`src/benchmarks.py`](src/benchmarks.py) directly to set your benchmarks, strategies, and batch ID, then run:
 

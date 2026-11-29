@@ -318,6 +318,7 @@ def simulation(arch_path: Path, input_path: Path, output_path: Path, csv_data) -
 
 # Batch functions
 def run_batch(benchmarks_input: dict[str, tuple[str, list[int]]], batch_id: int, ips_list: list[IpsParams],
+              zap: bool = False,
               architecture: str = "square_architecture.json", purpose: str = "N/A"):
     # Create Batch directory
     global save_arch
@@ -350,17 +351,12 @@ def run_batch(benchmarks_input: dict[str, tuple[str, list[int]]], batch_id: int,
 
         save_arch.to_namachine_file(str(BENCH_DIR / "architecture.namachine"))
 
-        """print("---running QMAP (IPS: ZAP) ---")
-        code, arch = run_qmap(arch_path, circuit_path, InitialPlacementStrategy.COBRA)
-        with open(BENCH_DIR / "QMAP_InitMap.naviz", "w") as f:
-            f.write(str(code))
-        utils.sanitize_naviz_file(BENCH_DIR / "QMAP_InitMap.naviz")"""
-
-        """print("---running ZAP---")
-        run_ZAP(arch_path, circuit_path, BENCH_DIR / "ZAP")
-        json_filename = Path(circuit_name).with_stem(Path(circuit_name).stem + "_code").with_suffix(".json")
-        INPUT_TMP = BENCH_DIR / "ZAP" / "code" / json_filename
-        json_to_naviz_converter(INPUT_TMP, BENCH_DIR / "ZAP.naviz")"""
+        if zap:
+            print("---running ZAP---")
+            run_zap(arch_path, circuit_path, BENCH_DIR / "ZAP")
+            json_filename = Path(circuit_name).with_stem(Path(circuit_name).stem + "_code").with_suffix(".json")
+            INPUT_TMP = BENCH_DIR / "ZAP" / "code" / json_filename
+            json_to_naviz_converter(INPUT_TMP, BENCH_DIR / "ZAP.naviz")
 
         print("Initiating simulations...")
 
@@ -381,6 +377,12 @@ def run_batch(benchmarks_input: dict[str, tuple[str, list[int]]], batch_id: int,
             csv_data["qubits"].append(qubits)
             csv_data["compiler"].append(f"QMAP {ips_name}")
             results.append((ips, simulation(arch_path, BENCH_DIR / f"QMAP_{ips_name}.naviz", BENCH_DIR, csv_data)))
+
+        if zap:
+            csv_data["benchmarks"].append(bench)
+            csv_data["qubits"].append(qubits)
+            csv_data["compiler"].append("ZAP")
+            results.append(("ZAP", simulation(arch_path, BENCH_DIR / "ZAP.naviz", BENCH_DIR, csv_data)))
 
         # csv_data["compiler"].append("QMAP ZAPMAP")
         # QMAP_INITMAP_RESULTS = simulation(arch_path, BENCH_DIR / "QMAP_InitMap.naviz", BENCH_DIR, csv_data)
@@ -457,7 +459,7 @@ def main():
         IpsParams(IPS.COBRA, prune=prune_periodic())
     ]
 
-    ips_tmp = [IpsParams(IPS.ASP), IpsParams(IPS.VIPER), IpsParams(IPS.COBRA, prune_periodic())]
+    ips_tmp = [IpsParams(IPS.ZAP)]
 
     for i in list:
         qc = utils.generate_3regular_circuit(i)
@@ -467,11 +469,12 @@ def main():
     # input("Waiting for debugger: press Enter to proceed...")
     utils.batch_transpiler(benchmarks_prune)
     run_batch(
-        benchmarks_qft,
-        61,
-        ips_list=ips_cobra,
+        benchmarks0,
+        1,
+        ips_list=ips_tmp,
         architecture="square_architecture.json",
-        purpose="test new custom predicate"
+        purpose="test ZAP",
+        zap=True
     )
 
 
