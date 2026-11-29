@@ -28,6 +28,8 @@ Benchmarking wrapper and utility scripts aiming at comparing zoned neutral-atom 
 chmod +x setup.sh run.sh && ./setup.sh
 ```
 
+This will automatically load the git submodules and also generate the requirements.txt, so do not do this manually beforehand.
+
 ## Usage
 
 Due to the number of configuration parameters required, edit the `main()` function in

@@ -13,7 +13,7 @@ from qiskit import QuantumCircuit, qasm2, transpile
 from qiskit.circuit.library import SXGate
 from qiskit.synthesis import OneQubitEulerDecomposer
 
-from config import QMAP_OUTPUT, CIRCUIT_INPUT, WORKSPACE_ROOT
+from src.config import QMAP_OUTPUT, CIRCUIT_INPUT, WORKSPACE_ROOT
 
 from mqt.qmap.na.zoned import ZonedNeutralAtomArchitecture, InitialPlacementStrategy
 from mqt.bench import get_benchmark, BenchmarkLevel
@@ -112,6 +112,49 @@ def batch_translator(input: dict[str, tuple[str, list[int]]], arch_name: str) ->
 
     return output
 
+def plot_generator(csv_df, combined: bool = False):
+    result: list[tuple] = list()
+    for benchmark, rest in csv_df.groupby("benchmarks"):
+        if combined:
+            fig, (ax, ax2) = plt.subplots(1, 2, figsize=(11, 3.8))
+        else:
+            fig, ax = plt.subplots(figsize=(5.5, 3.5))
+            fig2, ax2 = plt.subplots(figsize=(5.5, 3.5))
+
+        for compiler, group in rest.groupby("compiler"):
+            ax.plot(
+                group["qubits"],
+                group["transitions"],
+                marker="o",
+                label=f"{compiler}",
+            )
+            ax2.plot(
+                group["qubits"],
+                group["execution time"],
+                marker="o",
+                label=f"{compiler}",
+            )
+
+        """if benchmark in ("qft", "multiplier", "qaoa"):
+            ax.set_yscale("log")"""
+
+        ax.set_xlabel(r"Qubits ($x$)")
+        ax.set_title(f"{benchmark.upper()} - Transitions")
+        ax.grid(True, linestyle="--", alpha=0.5)
+        ax.legend()
+
+        ax2.set_xlabel(r"Qubits ($x$)")
+        ax2.set_title(f"{benchmark.upper()} - Execution Time (µs)")
+        ax2.grid(True, linestyle="--", alpha=0.5)
+        ax2.legend()
+
+        if combined:
+            fig.tight_layout()
+            result.append((benchmark, fig))
+        else:
+            result.append((benchmark, fig, fig2))
+
+    return result
 
 def plotter(csv, output_path: Path):
     # Use the PGF backend
@@ -125,39 +168,8 @@ def plotter(csv, output_path: Path):
         }
     )
 
-    for benchmark, rest in csv.groupby("benchmarks"):
-        fig, ax = plt.subplots(figsize=(5.5, 3.5))
-        fig2, ax2 = plt.subplots(figsize=(5.5, 3.5))
-
-        for compiler, group in rest.groupby("compiler"):
-            ax.plot(
-                group["qubits"],
-                group["fidelity"],
-                marker="o",
-                label=f"{benchmark} ({compiler})",
-            )
-
-            ax2.plot(
-                group["qubits"],
-                group["execution time"],
-                marker="o",
-                label=f"{benchmark} ({compiler})",
-            )
-
-        if benchmark == "qft" or benchmark == "multiplier" or benchmark == "qaoa":
-            ax.set_yscale("log")
-
-        ax.set_xlabel(r"Qubits ($x$)")
-        ax.set_ylabel(r"Fidelity ($y$)")
-        ax.grid(True, linestyle="--", alpha=0.5)
-        ax.legend()
-
-        ax2.set_xlabel(r"Qubits ($x$)")
-        ax2.set_ylabel(r"execution time ($y$)")
-        ax2.grid(True, linestyle="--", alpha=0.5)
-        ax2.legend()
-
-        filename = f"plot_{benchmark}_fidelity.pgf".replace(" ", "_")
+    for benchmark, fig, fig2 in plot_generator(csv):
+        filename = f"plot_{benchmark}_transitions.pgf".replace(" ", "_")
         filename2 = f"plot_{benchmark}_exectime.pgf".replace(" ", "_")
         fig.savefig(output_path / filename, bbox_inches="tight")
         fig2.savefig(output_path / filename2, bbox_inches="tight")
@@ -316,6 +328,8 @@ def transpilation(qc: str | QuantumCircuit, output_path: Path, qc_name: str = ""
 def batch_transpiler(benchmarks: dict[str, tuple[str, list[int]]]) -> None:
     for directory, (circuit, sizes) in benchmarks.items():
         for size in sizes:
+            if "regular" in circuit:
+                continue
             qc = get_benchmark(circuit, BenchmarkLevel.INDEP, size)
             circuit_label = f"{circuit}_n{size}"
             transpilation(qc, CIRCUIT_INPUT / directory, circuit_label)

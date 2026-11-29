@@ -1,3 +1,5 @@
+from collections.abc import Callable
+
 import json
 from collections import defaultdict
 import re
@@ -6,21 +8,25 @@ import pandas as pd
 from dataclasses import dataclass
 from PIL import Image, ImageEnhance, ImageFilter, ImageOps
 # local files
-from config import *
-import utils
+from src.config import *
+from src import utils
 from ZAP.zap.zap import Zap
 
-from mqt.qmap.na.zoned import ZonedNeutralAtomArchitecture, RoutingAwareCompiler, InitialPlacementStrategy
+from mqt.qmap.na.zoned import ZonedNeutralAtomArchitecture, RoutingAwareCompiler, InitialPlacementStrategy, \
+    PruningContext, prune_center, prune_periodic
 from mqt.core import load
 
 
 @dataclass
 class IpsParams:
     strategy: InitialPlacementStrategy = InitialPlacementStrategy.Default
-    prune_center: bool = False
+    prune: Callable[[int, PruningContext], bool] | None = None
+    name: str | None = None
 
     def __str__(self) -> str:
-        return f"{self.strategy.name}{' pruned' if self.prune_center else ''}"
+        if self.name:
+            return self.name
+        return f"{self.strategy.name}{' pruned' if self.prune else ''}"
 
 # Silence IDE non-TTY warnings before importing term_image
 from term_image.image import AutoImage, BlockImage, auto_image_class
@@ -30,6 +36,7 @@ import io
 import os
 from pathlib import Path
 
+
 # QMAP benchmark
 def run_qmap(arch_path: Path, circuit_path: Path,
              initial_placement: IpsParams) \
@@ -38,7 +45,7 @@ def run_qmap(arch_path: Path, circuit_path: Path,
     compiler = RoutingAwareCompiler(
         arch,
         initial_placement_strategy=initial_placement.strategy,
-        prune_center=initial_placement.prune_center,
+        pruning=initial_placement.prune,
         warn_unsupported_gates=True)
 
     circ = load(circuit_path)
@@ -387,6 +394,7 @@ def run_batch(benchmarks_input: dict[str, tuple[str, list[int]]], batch_id: int,
         utils.plotter(df, BATCH_DIR / "plots")
 
         bench_id += 1
+    return df
 
 
 def main():
@@ -417,7 +425,20 @@ def main():
         "3regular": ("3regular", list)
     }
 
+    benchmarks_prune = {
+        "qft": ("qft", [10, 100, 200, 400, 800]),
+        "ghz": ("ghz", [10, 100, 200, 400, 800, 1600, 2000]),
+        "graph": ("graphstate", [10, 100, 200, 400, 800]),
+        "3regular": ("3regular", list)
+    }
+
     benchmarks_regular = {
+        "3regular": ("3regular", list)
+    }
+    benchmarks_qft = {
+        "qft": ("qft", [10, 100, 200, 400, 800])
+    }
+    benchmarks_3reg = {
         "3regular": ("3regular", list)
     }
 
@@ -428,15 +449,15 @@ def main():
         IpsParams(IPS.ASP),
         IpsParams(IPS.VIPER),
         IpsParams(IPS.COBRA),
-        IpsParams(IPS.COBRA, prune_center=True)
+        IpsParams(IPS.COBRA, prune=prune_center())
     ]
 
     ips_cobra = [
         IpsParams(IPS.COBRA),
-        IpsParams(IPS.COBRA, prune_center=True)
+        IpsParams(IPS.COBRA, prune=prune_periodic())
     ]
 
-    ips_tmp = [IpsParams(IPS.ASP)]
+    ips_tmp = [IpsParams(IPS.ASP), IpsParams(IPS.VIPER), IpsParams(IPS.COBRA, prune_periodic())]
 
     for i in list:
         qc = utils.generate_3regular_circuit(i)
@@ -444,13 +465,13 @@ def main():
         utils.transpilation(qc, CIRCUIT_INPUT / "3regular", circuit_label)
 
     # input("Waiting for debugger: press Enter to proceed...")
-    #utils.batch_transpiler(benchmarks2)
+    utils.batch_transpiler(benchmarks_prune)
     run_batch(
-        benchmarks_regular,
-        53,
-        ips_list= ips_list,
-        architecture= "square_architecture.json",
-        purpose= "test"
+        benchmarks_qft,
+        61,
+        ips_list=ips_cobra,
+        architecture="square_architecture.json",
+        purpose="test new custom predicate"
     )
 
 
