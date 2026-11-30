@@ -344,8 +344,16 @@ def transpilation(qc: str | QuantumCircuit, output_path: Path, qc_name: str = ""
 def batch_transpiler(benchmarks: dict[str, tuple[str, list[int]]]) -> None:
     for directory, (circuit, sizes) in benchmarks.items():
         for size in sizes:
+            circuit_label = f"{circuit}_n{size}"
+            if (CIRCUIT_INPUT / directory / f"{circuit_label}.qasm").is_file():
+                return
+
             if "regular" in circuit:
+                qc = generate_3regular_circuit(size)
+                circuit_label = f"3regular_n{size}"
+                transpilation(qc, CIRCUIT_INPUT / "3regular", circuit_label)
                 continue
+
             qc = get_benchmark(circuit, BenchmarkLevel.INDEP, size)
             circuit_label = f"{circuit}_n{size}"
             transpilation(qc, CIRCUIT_INPUT / directory, circuit_label)
