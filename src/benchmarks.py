@@ -456,25 +456,25 @@ def main():
 
     ips_cobra = [
         IpsParams(IPS.COBRA),
-        IpsParams(IPS.COBRA, prune=prune_periodic())
+        IpsParams(IPS.COBRA, prune=lambda col, ctx : col % 2 == 0)
+    ]
+
+    ips_asp = [
+        IpsParams(IPS.ASP),
+        IpsParams(IPS.ASP, prune=prune_periodic())
     ]
 
     ips_tmp = [IpsParams(IPS.ZAP)]
 
-    for i in list:
-        qc = utils.generate_3regular_circuit(i)
-        circuit_label = f"3regular_n{i}"
-        utils.transpilation(qc, CIRCUIT_INPUT / "3regular", circuit_label)
-
     # input("Waiting for debugger: press Enter to proceed...")
-    utils.batch_transpiler(benchmarks_prune)
+    #utils.batch_transpiler(benchmarks_prune)
     run_batch(
-        benchmarks0,
-        1,
-        ips_list=ips_tmp,
+        benchmarks_prune,
+        10,
+        ips_list=ips_asp,
         architecture="square_architecture.json",
-        purpose="test ZAP",
-        zap=True
+        purpose="test ASP pruning",
+        zap=False
     )
 
 

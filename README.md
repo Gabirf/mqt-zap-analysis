@@ -1,3 +1,5 @@
+from zap import zap
+
 # MQT QMAP & ZAP Neutral-Atom Compilation Analysis
 
 Benchmarking wrapper and utility scripts aiming at comparing zoned neutral-atom quantum compilation in **MQT QMAP** and
@@ -51,7 +53,7 @@ comments:
 ```python
 from mqt.qmap.na.zoned import InitialPlacementStrategy as IPS
 from src import utils
-from src.benchmarks import IpsParams, run_batch
+from src.benchmarks import IpsParams, run_batch, prune_periodic
 
 # 1. Define benchmarks: {"output_subdir": ("mqt_bench_name", [qubit_counts])}
 benchmarks = {
@@ -62,23 +64,34 @@ benchmarks = {
     "graph": ("graphstate", [10, 20, 30, 40, 50, 60, 70]),
 }
 
-# 2. Define initial placement strategies to evaluate
+# 2. a) Define initial placement strategies to evaluate
 ips_list = [
     IpsParams(),  # Default
-    IpsParams(IPS.BasicPair),
+    IpsParams(IPS.ASP),
+]
+
+# 2. b) Defining pruning by adding a 2nd parameter with an exposed C++ predicate function.
+ips_prune = [
+    IpsParams(IPS.ASP, prune=prune_periodic()),
+]
+
+# 2. c) Custom boolean predicate functions can also be given.
+ips_prune_custom = [
+    IpsParams(IPS.ASP, prune=lambda col, ctx: col % 2 == 0),
 ]
 
 # 3. (Optional) Generate and transpile missing circuits into native gates (RY, RZ, CZ)
 # Note: Safe to always run: skips any circuit files that already exist.
 utils.batch_transpiler(benchmarks)
 
-# 4. Execute benchmark batch
+# 4. Execute benchmark batch | zap=True additionally runs the ZAP compiler.
 run_batch(
     benchmarks_input=benchmarks,
     batch_id=0,
     ips_list=ips_list,
     architecture="qmap_default.json",  # optional | default: square_architecture.json
-    purpose="First time trying to run this script."  # optional | default: (N/A)
+    purpose="First time trying to run this script.",  # optional | default: (N/A)
+    zap=True  # optional | default: False
 )
 ```
 
