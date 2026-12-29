@@ -1,11 +1,30 @@
 #!/bin/bash
 set -e
 
+UPDATE_SUBMODULES=false
+for arg in "$@"; do
+    case "$arg" in
+        -u|--update-submodules)
+            UPDATE_SUBMODULES=true
+            ;;
+        *)
+            echo "Unknown option: $arg"
+            echo "Usage: $0 [-u|--update-submodules]"
+            exit 1
+            ;;
+    esac
+done
+
 echo "=== Initializing Thesis Workspace ==="
 
-if [ -d ".git" ] && [ -z "$(ls -A QMAP 2>/dev/null)" ]; then
-    echo "--> Submodules not found. Initializing Git submodules..."
-    git submodule update --init --recursive
+if [ -d ".git" ]; then
+    if [ "$UPDATE_SUBMODULES" = true ]; then
+        echo "--> Updating Git submodules..."
+        git submodule update --init --recursive
+    elif [ -z "$(ls -A QMAP 2>/dev/null)" ]; then
+        echo "--> Submodules not found. Initializing Git submodules..."
+        git submodule update --init --recursive
+    fi
 fi
 
 echo "--> Creating Python 3.12 virtual environment..."
