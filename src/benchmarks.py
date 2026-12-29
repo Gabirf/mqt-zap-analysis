@@ -1,3 +1,10 @@
+import os
+from concurrent.futures import ThreadPoolExecutor, ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
+from contextlib import nullcontext
+
+from typing import Mapping, Any, NamedTuple
+
 from collections.abc import Callable
 
 import json
@@ -6,46 +13,44 @@ import re
 import math
 import pandas as pd
 from dataclasses import dataclass
-from PIL import Image, ImageEnhance, ImageFilter, ImageOps
+
 # local files
 from src.config import *
 from src import utils
-from ZAP.zap.zap import Zap
 
 from mqt.qmap.na.zoned import ZonedNeutralAtomArchitecture, RoutingAwareCompiler, InitialPlacementStrategy, \
     PruningContext, prune_center, prune_periodic
 from mqt.core import load
 
+type BenchmarkConfig = dict[str, tuple[str, list[int]]]
+
 
 @dataclass
-class IpsParams:
+class IpsConfig:
     strategy: InitialPlacementStrategy = InitialPlacementStrategy.Default
     prune: Callable[[int, PruningContext], bool] | None = None
     name: str | None = None
+    reverse: bool = False
 
     def __str__(self) -> str:
-        if self.name:
-            return self.name
-        return f"{self.strategy.name}{' pruned' if self.prune else ''}"
+        base = self.name or f"{self.strategy.name}{' pruned' if self.prune else ''}"
+        return f"{base} reverse" if self.reverse else base
+
 
 # Silence IDE non-TTY warnings before importing term_image
 from term_image.image import AutoImage, BlockImage, auto_image_class
 
-import base64
-import io
-import os
-from pathlib import Path
-
 
 # QMAP benchmark
 def run_qmap(arch_path: Path, circuit_path: Path,
-             initial_placement: IpsParams) \
+             ips_config: IpsConfig) \
         -> tuple[str, ZonedNeutralAtomArchitecture]:
     arch = ZonedNeutralAtomArchitecture.from_json_file(str(arch_path))
     compiler = RoutingAwareCompiler(
         arch,
-        initial_placement_strategy=initial_placement.strategy,
-        pruning=initial_placement.prune,
+        initial_placement_strategy=ips_config.strategy,
+        pruning=ips_config.prune,
+        reverse=ips_config.reverse,
         warn_unsupported_gates=True)
 
     circ = load(circuit_path)
@@ -56,6 +61,7 @@ def run_qmap(arch_path: Path, circuit_path: Path,
 
 # ZAP benchmark
 def run_zap(arch_path: str, circuit_path: Path, output_path: Path) -> None:
+    from ZAP.zap.zap import Zap
     with open(str(arch_path), "r") as f:
         architecture = json.load(f)
 
@@ -184,7 +190,7 @@ def cz_pairs(ids: set, locs: dict):
     return pairs, singles
 
 
-def simulation(arch_path: Path, input_path: Path, output_path: Path, csv_data) -> float | int:
+def simulation(arch_path: Path, input_path: Path) -> dict[str, float | int]:
     qubit_count = 0
     gate1_count = 0
     gate2_count = 0
@@ -306,177 +312,174 @@ def simulation(arch_path: Path, input_path: Path, output_path: Path, csv_data) -
               f" fta: {FIDEL_TALK}, tac: {talk_count} , trc: {tran_count}, tmp: {tmp}")
 
         fidel = FIDEL_Q1 ** gate1_count * FIDEL_Q2 ** gate2_count * FIDEL_TALK ** talk_count * FIDEL_TRAN ** tran_count * tmp
-        csv_data["fidelity"].append(fidel)
-        csv_data["1QGC"].append(gate1_count)
-        csv_data["2QGC"].append(gate2_count)
-        csv_data["transitions"].append(tran_count)
-        csv_data["transfer time"].append(transfer_time)
-        csv_data["execution time"].append(total_time)
+        return {
+            "fidelity": fidel,
+            "1QGC": gate1_count,
+            "2QGC": gate2_count,
+            "transitions": tran_count,
+            "transfer time": transfer_time,
+            "execution time": total_time,
+        }
 
-        return fidel
 
+def simulation_header(bench_id: int, circuit_name: str, ips_list: list[IpsConfig], csv_data,
+                      arch_path: Path, BENCH_DIR: Path, model_name: str = "N/A", zap: bool = False,
+                      executor: ProcessPoolExecutor | None = None):
+    bench, qubits = Path(circuit_name).stem.rsplit("_n", 1)
+    print([bench, qubits])
 
-# Batch functions
-def run_batch(benchmarks_input: dict[str, tuple[str, list[int]]], batch_id: int, ips_list: list[IpsParams],
-              zap: bool = False,
-              architecture: str = "square_architecture.json", purpose: str = "N/A"):
-    # Create Batch directory
-    global save_arch
-    BATCH_DIR = WORKSPACE_ROOT / "batches" / f"batch_{batch_id}"
-    bench_id = 0
-    csv_data: dict[str, list[float | int | str]] = defaultdict(list)
+    def _record(compiler_label: str, model: str, row: dict[str, float | int]) -> None:
+        csv_data["benchmarks"].append(bench)
+        csv_data["qubits"].append(qubits)
+        csv_data["compiler"].append(compiler_label)
+        csv_data["model"].append(model)
+        for k, v in row.items():
+            csv_data[k].append(v)
 
-    utils.print_adaptive_header(ips_list, WORKSPACE_ROOT / "asp_image.png")
+    results = []
+    arch_paths = []
+    input_paths = []
+    for ips in ips_list:
+        arch_paths.append(arch_path)
+        input_paths.append(BENCH_DIR / f"QMAP_{ips}.naviz")
 
-    benchmarks: list[tuple[str, str, Path]] = utils.batch_translator(benchmarks_input, architecture)
-    utils.init_markdown(BATCH_DIR, batch_id, benchmarks, purpose)
+    sim_rows = list((executor.map if executor else map)(simulation, arch_paths, input_paths))
 
-    for benchmark in benchmarks:
-        arch_name, circuit_name, circuit_path = benchmark
-        arch_path = ARCH_INPUT / arch_name
-        print(f"running benchmark: {circuit_name}")
+    for ips, row in zip(ips_list, sim_rows):
+        _record(f"QMAP {ips}", model_name, row)
+        results.append((ips, row["fidelity"]))
 
-        BENCH_DIR = BATCH_DIR / f"benchmark_{bench_id}"
+    if zap:
+        row = simulation(arch_path, BENCH_DIR / "ZAP.naviz")
+        _record("ZAP", "N/A", row)
+        results.append(("ZAP", row["fidelity"]))
 
-        BENCH_DIR.mkdir(exist_ok=True)
-        for ips in ips_list:
-            ips_name = str(ips)
-            # ips_name = re.split(r"[.]", f"{ips}")[1]
-            print(f"---running QMAP (IPS: {ips_name}) ---")
-            code, arch = run_qmap(arch_path, circuit_path, ips)
-            save_arch = arch
-            with open(BENCH_DIR / f"QMAP_{ips_name}.naviz", "w") as f:
-                f.write(str(code))
-            utils.sanitize_naviz_file(BENCH_DIR / f"QMAP_{ips_name}.naviz")
+    batch_dir = BENCH_DIR.parent
+    utils.ap_markdown(batch_dir, bench_id, arch_path.name, circuit_name, results)
 
-        save_arch.to_namachine_file(str(BENCH_DIR / "architecture.namachine"))
+    df = pd.DataFrame(csv_data)
+    df.to_csv(batch_dir / "data.csv", index=False)
+    Path(batch_dir / "plots").mkdir(parents=True, exist_ok=True)
 
-        if zap:
-            print("---running ZAP---")
-            run_zap(arch_path, circuit_path, BENCH_DIR / "ZAP")
-            json_filename = Path(circuit_name).with_stem(Path(circuit_name).stem + "_code").with_suffix(".json")
-            INPUT_TMP = BENCH_DIR / "ZAP" / "code" / json_filename
-            json_to_naviz_converter(INPUT_TMP, BENCH_DIR / "ZAP.naviz")
-
-        print("Initiating simulations...")
-
-        tokens = re.split(r"[_.]", circuit_name)
-
-        print(tokens)
-
-        bench = tokens[0]
-        qubits = tokens[1].replace("n", "")
-
-        results = []
-
-        for i, ips in enumerate(ips_list):
-            ips_name = ips
-            # ips_name = re.split(r"[.]", f"{ips}")[1]
-
-            csv_data["benchmarks"].append(bench)
-            csv_data["qubits"].append(qubits)
-            csv_data["compiler"].append(f"QMAP {ips_name}")
-            results.append((ips, simulation(arch_path, BENCH_DIR / f"QMAP_{ips_name}.naviz", BENCH_DIR, csv_data)))
-
-        if zap:
-            csv_data["benchmarks"].append(bench)
-            csv_data["qubits"].append(qubits)
-            csv_data["compiler"].append("ZAP")
-            results.append(("ZAP", simulation(arch_path, BENCH_DIR / "ZAP.naviz", BENCH_DIR, csv_data)))
-
-        # csv_data["compiler"].append("QMAP ZAPMAP")
-        # QMAP_INITMAP_RESULTS = simulation(arch_path, BENCH_DIR / "QMAP_InitMap.naviz", BENCH_DIR, csv_data)
-        # csv_data["compiler"].append("ZAP")
-        # ZAP_RESULTS = simulation(arch_path, BENCH_DIR / "ZAP.naviz", BENCH_DIR, csv_data)
-        utils.ap_markdown(BATCH_DIR, bench_id, benchmark, results)
-
-        df = pd.DataFrame(csv_data)
-        df.to_csv(BATCH_DIR / "data.csv", index=False)
-        Path(BATCH_DIR / "plots").mkdir(parents=True, exist_ok=True)
-        utils.plotter(df, BATCH_DIR / "plots")
-
-        bench_id += 1
     return df
 
 
-def main():
-    benchmarks0 = {
-        "qft": ("qft", [10, 20, 30, 40, 50]),
-        "graph": ("graphstate", [10, 20, 30, 40, 50, 60, 70]),
-    }
+class _CompileTask(NamedTuple):
+    arch_path: Path
+    circuit_path: Path
+    ips: IpsConfig
+    naviz_path: Path
 
-    list = [10, 20, 30, 40, 50, 60, 100, 200, 400]
-    tmp = {"3regular": ("3regular", list)}
-    tmp2 = {"graph": ("graphstate", [100, 200, 400, 800])}
-    test = {"graph": ("graphstate", [10, 20, 30, 40, 50])}
 
-    benchmarks1 = {
-        "qaoa": ("qaoa", [10, 20, 30, 40, 50, 60, 70]),
-        "qft": ("qft", [10, 20, 30, 40, 50, 60, 70]),
-        "arith": ("multiplier", [8, 16, 32, 64]),
-        "ghz": ("ghz", [10, 20, 30, 40, 50, 60, 70]),
-        "graph": ("graphstate", [10, 20, 30, 40, 50, 60, 70]),
-    }
+def _run_single_helper(task: _CompileTask) -> None:
+    task.naviz_path.parent.mkdir(parents=True, exist_ok=True)
+    print(f"---running QMAP ({task.circuit_path.stem} | IPS: {task.ips}) ---")
+    code, _ = run_qmap(task.arch_path, task.circuit_path, task.ips)
+    task.naviz_path.write_text(str(code))
+    utils.sanitize_naviz_file(task.naviz_path)
 
-    benchmarks2 = {
-        "qaoa": ("qaoa", [10, 100, 200, 400]),
-        "qft": ("qft", [10, 100, 200, 400, 800]),
-        "arith": ("multiplier", [8, 16, 32, 64, 128, 256]),
-        "ghz": ("ghz", [10, 100, 200, 400, 800, 1600]),
-        "graph": ("graphstate", [10, 100, 200, 400, 800]),
-        "3regular": ("3regular", list)
-    }
 
-    benchmarks_prune = {
-        "qft": ("qft", [10, 100, 200, 400, 800]),
-        "ghz": ("ghz", [10, 100, 200, 400, 800, 1600, 2000]),
-        "graph": ("graphstate", [10, 100, 200, 400, 800]),
-        "3regular": ("3regular", list)
-    }
+# Batch functions
+def run_batch(benchmarks_input: BenchmarkConfig, batch_id: int, ips_list: list[IpsConfig],
+              zap: bool = False,
+              architecture: str = "square_architecture.json", parallel: bool = True, purpose: str = "N/A",
+              plot: bool = True):
+    # Create Batch directory
+    BATCH_DIR = WORKSPACE_ROOT / "batches" / f"batch_{batch_id}"
+    csv_data: dict[str, list[float | int | str]] = defaultdict(list)
+    utils.print_adaptive_header(ips_list, WORKSPACE_ROOT / "asp_image.png")
 
-    benchmarks_regular = {
-        "3regular": ("3regular", list)
-    }
-    benchmarks_qft = {
-        "qft": ("qft", [10, 100, 200, 400, 800])
-    }
-    benchmarks_3reg = {
-        "3regular": ("3regular", list)
-    }
+    benchmarks: list[tuple[str, str, Path]] = utils.batch_translator(benchmarks_input, architecture)
+    utils.batch_transpiler(benchmarks_input)
+    utils.init_markdown(BATCH_DIR, batch_id, benchmarks,parallel, purpose)
 
-    IPS = InitialPlacementStrategy
-    ips_list = [
-        IpsParams(),  # Default
-        IpsParams(IPS.ZAP),
-        IpsParams(IPS.ASP),
-        IpsParams(IPS.VIPER),
-        IpsParams(IPS.COBRA),
-        IpsParams(IPS.COBRA, prune=prune_center())
+    tasks = [
+        _CompileTask(
+            arch_path=ARCH_INPUT / arch_name,
+            circuit_path=circuit_path,
+            ips=ips,
+            naviz_path=BATCH_DIR / f"benchmark_{bench_id}" / f"QMAP_{ips}.naviz"
+        )
+        for bench_id, (arch_name, circuit_name, circuit_path) in enumerate(benchmarks)
+        for ips in ips_list
     ]
 
-    ips_cobra = [
-        IpsParams(IPS.COBRA),
-        IpsParams(IPS.COBRA, prune=lambda col, ctx : col % 2 == 0)
+    max_cores = max(1, (os.cpu_count() or 2) - 1)
+    if parallel and len(tasks) > 1:
+        with ThreadPoolExecutor(max_workers=min(len(tasks), max_cores)) as ex:
+            list(ex.map(_run_single_helper, tasks))
+    else:
+        for task in tasks:
+            _run_single_helper(task)
+
+    arch = ZonedNeutralAtomArchitecture.from_json_file(str(ARCH_INPUT / architecture))
+    nsim_workers = min(len(ips_list), max_cores)
+    with (ProcessPoolExecutor(max_workers=nsim_workers) if parallel and len(ips_list) > 1 else nullcontext()) as sim_ex:
+        for bench_id, (arch_name, circuit_name, circuit_path) in enumerate(benchmarks):
+            arch_path = ARCH_INPUT / arch_name
+            BENCH_DIR = BATCH_DIR / f"benchmark_{bench_id}"
+            BENCH_DIR.mkdir(parents=True, exist_ok=True)
+            arch.to_namachine_file(str(BENCH_DIR / "architecture.namachine"))
+
+            if zap:
+                print("---running ZAP---")
+                run_zap(arch_path, circuit_path, BENCH_DIR / "ZAP")
+                json_filename = Path(circuit_name).with_stem(Path(circuit_name).stem + "_code").with_suffix(".json")
+                INPUT_TMP = BENCH_DIR / "ZAP" / "code" / json_filename
+                json_to_naviz_converter(INPUT_TMP, BENCH_DIR / "ZAP.naviz")
+
+            print("Initiating simulations...")
+            try:
+                df = simulation_header(bench_id, circuit_name, ips_list, csv_data, arch_path, BENCH_DIR, zap=zap,
+                                       executor=sim_ex)
+            except BrokenProcessPool:
+                print("Process pool crashed; falling back to single-process simulation.")
+                sim_ex = None
+                df = simulation_header(bench_id, circuit_name, ips_list, csv_data, arch_path, BENCH_DIR, zap=zap,
+                                       executor=None)
+
+    if plot:
+        utils.plotter(df, BATCH_DIR / "plots")
+    return df
+
+
+def run_ml_batch(batch_id: int, config: dict[tuple[str, str, int], IpsConfig],
+                 BATCHES_DIR: Path = WORKSPACE_ROOT / "batches", architecture: str = "square_architecture.json",
+                 model_name: str = "default_model",
+                 parallel: bool = True, purpose: str = "N/A"):
+    arch_path = ARCH_INPUT / architecture
+    BATCH_DIR = BATCHES_DIR / f"batch_{batch_id}"
+    csv_data: dict[str, list[float | int | str]] = defaultdict(list)
+
+    utils.init_markdown(BATCH_DIR, batch_id, list(config), parallel, purpose)
+
+    tasks = [
+        _CompileTask(
+            arch_path=arch_path,
+            circuit_path=CIRCUIT_INPUT / dir / f"{circuit}_n{n}.qasm",
+            ips=ips_config,
+            naviz_path=BATCH_DIR / f"run_{run_id}" / f"QMAP_{ips_config}.naviz",
+        )
+        for run_id, ((dir, circuit, n), ips_config) in enumerate(config.items())
     ]
 
-    ips_asp = [
-        IpsParams(IPS.ASP),
-        IpsParams(IPS.ASP, prune=prune_periodic())
-    ]
+    max_cores = max(1, (os.cpu_count() or 2) - 1)
+    if parallel and len(tasks) > 1:
+        with ThreadPoolExecutor(max_workers=min(len(tasks), max_cores)) as ex:
+            list(ex.map(_run_single_helper, tasks))
+    else:
+        for task in tasks:
+            _run_single_helper(task)
 
-    ips_tmp = [IpsParams(IPS.ZAP)]
+    for run_id, ((dir, circuit, n), ips_config) in enumerate(config.items()):
+        RUN_DIR = BATCH_DIR / f"run_{run_id}"
+        circuit_path = CIRCUIT_INPUT / dir / f"{circuit}_n{n}.qasm"
+        df = simulation_header(run_id, circuit_path.name, [ips_config], csv_data, arch_path, RUN_DIR,
+                               model_name=model_name)
 
-    # input("Waiting for debugger: press Enter to proceed...")
-    #utils.batch_transpiler(benchmarks_prune)
-    run_batch(
-        benchmarks_prune,
-        10,
-        ips_list=ips_asp,
-        architecture="square_architecture.json",
-        purpose="test ASP pruning",
-        zap=False
-    )
+    utils.plotter(df, BATCH_DIR / "plots")
+    if config:
+        arch = ZonedNeutralAtomArchitecture.from_json_file(str(arch_path))
+        arch.to_namachine_file(str(BATCH_DIR / "architecture.namachine"))
 
-
-if __name__ == "__main__":
-    main()
+    return df

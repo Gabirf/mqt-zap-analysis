@@ -18,4 +18,4 @@ fi
 export PYTHONPATH="$SCRIPT_DIR:$SCRIPT_DIR/src:$SCRIPT_DIR/ZAP:${PYTHONPATH:-}"
 
 # Run benchmarks using uv targeting the local .venv without requiring a pyproject.toml
-uv run --no-project src/benchmarks.py "$@"
+uv run --no-project src/run.py "$@"

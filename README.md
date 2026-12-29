@@ -8,8 +8,8 @@ Benchmarking wrapper and utility scripts aiming at comparing zoned neutral-atom 
 ## Repository Structure
 
 ```text
-├── QMAP/               # Forked mqt-qmap submodule (C++/Python core)
-├── ZAP/                # Forked neutral-atom-compilation submodule
+├── QMAP/               # (Modified) Forked mqt-qmap submodule (C++/Python core)
+├── ZAP/                # (Modified) Forked neutral-atom-compilation submodule
 ├── input/              # Target architectures and benchmark circuit definitions
 ├── output/             # Generated results, CSV metrics, and .naviz traces for single use
 ├── batches/            # Generated batch results, CSV metrics, and .naviz traces
@@ -19,9 +19,6 @@ Benchmarking wrapper and utility scripts aiming at comparing zoned neutral-atom 
 ├── run.sh              # Script to simplify the user execution experience
 └── Results.ipynb       # Jupiter Notebook describing results and containing the code to create them.
 ```
-Results.ipynb
-[Results.ipynb](Results.ipynb)
-
 ## Prerequisites
 
 - Python 3.12 (tested) & uv
@@ -53,7 +50,7 @@ comments:
 ```python
 from mqt.qmap.na.zoned import InitialPlacementStrategy as IPS
 from src import utils
-from src.benchmarks import IpsParams, run_batch, prune_periodic
+from src.benchmarks import IpsConfig, run_batch, prune_periodic
 
 # 1. Define benchmarks: {"output_subdir": ("mqt_bench_name", [qubit_counts])}
 benchmarks = {
@@ -66,18 +63,23 @@ benchmarks = {
 
 # 2. a) Define initial placement strategies to evaluate
 ips_list = [
-    IpsParams(),  # Default
-    IpsParams(IPS.ASP),
+    IpsConfig(),  # Default
+    IpsConfig(IPS.ASP),
 ]
 
 # 2. b) Defining pruning by adding a 2nd parameter with an exposed C++ predicate function.
 ips_prune = [
-    IpsParams(IPS.ASP, prune=prune_periodic()),
+    IpsConfig(IPS.ASP, prune=prune_periodic()),
 ]
 
 # 2. c) Custom boolean predicate functions can also be given.
 ips_prune_custom = [
-    IpsParams(IPS.ASP, prune=lambda col, ctx: col % 2 == 0),
+    IpsConfig(IPS.ASP, prune=lambda col, ctx: col % 2 == 0),
+]
+
+# 2. d) Enables a reverse-traversal pass to define the initial mapping.
+ips_reverse = [
+    IpsConfig(IPS.ASP, reverse=True)
 ]
 
 # 3. (Optional) Generate and transpile missing circuits into native gates (RY, RZ, CZ)

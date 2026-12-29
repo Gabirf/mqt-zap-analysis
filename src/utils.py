@@ -1,4 +1,6 @@
 from pathlib import Path
+from typing import Any
+
 import psutil
 from datetime import datetime
 import matplotlib as mpl
@@ -8,6 +10,7 @@ import networkx as nx
 from PIL import Image, ImageEnhance, ImageFilter, ImageOps
 import platform
 import shutil
+import json
 
 from qiskit import QuantumCircuit, qasm2, transpile
 from qiskit.circuit.library import SXGate
@@ -31,7 +34,6 @@ def sanitize_naviz_file(naviz_path: Path | str) -> None:
 
     naviz_path.write_text(updated_content)
 
-
 def qmap_single_output(code: str, arch: ZonedNeutralAtomArchitecture) -> None:
     timestamp = datetime.now().strftime("%Y-%m-%d_%H:%M")
     RUN_DIR = QMAP_OUTPUT / f"benchmark_{timestamp}"
@@ -44,9 +46,72 @@ def qmap_single_output(code: str, arch: ZonedNeutralAtomArchitecture) -> None:
 
     sanitize_naviz_file(RUN_DIR / "run.naviz")
 
+def get_two_qubit_layers(qc: QuantumCircuit) -> list[list[tuple[int, int]]]:
+    qubit_to_next_layer = [0] * qc.num_qubits
+    layers: list[list[tuple[int, int]]] = []
+
+    for instruction in qc.data:
+        if len(instruction.qubits) == 2:
+            q1 = qc.find_bit(instruction.qubits[0]).index
+            q2 = qc.find_bit(instruction.qubits[1]).index
+            layer_idx = max(qubit_to_next_layer[q1], qubit_to_next_layer[q2])
+
+            qubit_to_next_layer[q1] = layer_idx + 1
+            qubit_to_next_layer[q2] = layer_idx + 1
+
+            while len(layers) <= layer_idx:
+                layers.append([])
+            layers[layer_idx].append((q1, q2))
+
+    return layers
+
+def extract(arch_path: Path, circ_path: Path) -> tuple[float, float, int, float]:
+    #Pure arch
+
+    with open(arch_path, "r") as f:
+        data = json.load(f)
+
+    storage_zones = data["storage_zones"]
+    slot_count = 0
+    columns = 0
+    for storage_zone in storage_zones:
+        slms = storage_zone["slms"]
+
+        for slm in slms:
+            r = int(slm["r"])
+            c = int(slm["c"])
+
+            columns += c
+            slot_count += r * c
+
+    #Hybrid
+    qc = QuantumCircuit.from_qasm_file(str(circ_path))
+    n_qubits = qc.num_qubits
+    ratio = slot_count / n_qubits
+
+    #Pure circuit
+    layers = get_two_qubit_layers(qc)
+
+    avg_gate_count = 0
+    qubit_interactions: dict[int, set[int]] = {q: set() for q in range(n_qubits)}
+    for layer in layers:
+        avg_gate_count += len(layer)
+        for q1, q2 in layer:
+            qubit_interactions[q1].add(q2)
+            qubit_interactions[q2].add(q1)
+
+    clustering = [len(interactions) / (n_qubits - 1) for interactions in qubit_interactions.values()]
+    avg_degree = sum(clustering) / len(clustering)
+
+    avg_gate_count /= len(layers)
+    avg_qubit_count = 2 * avg_gate_count
+
+    parallelism = avg_qubit_count / n_qubits
+
+    return ratio, parallelism, columns, avg_degree
 
 # Initialises and writes base information of the batch
-def init_markdown(dir_path: Path, batch_id: int, benchmarks: list[tuple[str, str, Path]], purpose: str):
+def init_markdown(dir_path: Path, batch_id: int, benchmarks: list[Any], parallel: bool, purpose: str):
     date = datetime.now().strftime("%d/%m/%Y")
     time = datetime.now().strftime("%H:%M")
     dir_path.mkdir(parents=True, exist_ok=True)
@@ -63,6 +128,7 @@ def init_markdown(dir_path: Path, batch_id: int, benchmarks: list[tuple[str, str
 
 ## Summary
 - Batch size: {len(benchmarks)}
+- Parallel: {parallel}
 - Date: {date}
 - Time: {time}
 
@@ -80,13 +146,10 @@ def init_markdown(dir_path: Path, batch_id: int, benchmarks: list[tuple[str, str
     # 3. Write the content to the markdown file
     file_path.write_text(markdown_content)
 
-
 # Appends information about each benchmark and its results.
-def ap_markdown(dir_path: Path, bench_id: int, benchmark: tuple[str, str, Path],
+def ap_markdown(dir_path: Path, bench_id: int, arch_name: str, circuit_name: str,
                 results_list: list[tuple[str, int | float]]):
     file_path = dir_path / "BENCHMARK_SPEC.md"
-    arch_name, circuit_name, _ = benchmark
-
     markdown_content = f"""### Benchmark {bench_id}
 
 **Benchmark Specs:**
@@ -102,10 +165,9 @@ def ap_markdown(dir_path: Path, bench_id: int, benchmark: tuple[str, str, Path],
     with open(file_path, "a") as f:
         f.write(markdown_content)
 
-
 def batch_translator(input: dict[str, tuple[str, list[int]]], arch_name: str) -> list[tuple[str, str, Path]]:
     output: list[tuple[str, str, Path]] = []
-    for directory, (circuit, sizes) in input.items():
+    for circuit, (directory, sizes) in input.items():
         for size in sizes:
             circuit_label = f"{circuit}_n{size}.qasm"
             output.append((arch_name, circuit_label, (CIRCUIT_INPUT / directory / circuit_label)))
@@ -114,6 +176,7 @@ def batch_translator(input: dict[str, tuple[str, list[int]]], arch_name: str) ->
 
 def plot_generator(csv_df, combined: bool = False):
     result: list[tuple] = list()
+    tex_safe = (lambda s: s.replace("_", r"\_")) if mpl.rcParams.get("text.usetex") else (lambda s: s)
     for benchmark, rest in csv_df.groupby("benchmarks"):
         if combined:
             fig, (ax, ax2, ax3) = plt.subplots(1, 3, figsize=(11, 3.8))
@@ -122,42 +185,53 @@ def plot_generator(csv_df, combined: bool = False):
             fig2, ax2 = plt.subplots(figsize=(5.5, 3.5))
             fig3, ax3 = plt.subplots(figsize=(5.5, 3.5))
 
-        for compiler, group in rest.groupby("compiler"):
+        if "model" in rest.columns:
+            model_bool = rest["model"].isna() | (rest["model"] == "N/A")
+            group_key = rest["compiler"].where(
+                model_bool,
+                rest["model"].astype(str) + " " + rest["benchmarks"].astype(str),
+            )
+        else:
+            group_key = "compiler"
+
+        for compiler, group in rest.groupby(group_key):
+            label = tex_safe(str(compiler))
             ax.plot(
                 group["qubits"],
                 group["transitions"],
                 marker="o",
-                label=f"{compiler}",
+                label=label,
             )
             ax2.plot(
                 group["qubits"],
                 group["execution time"],
                 marker="o",
-                label=f"{compiler}",
+                label=label,
             )
 
             ax3.plot(
                 group["qubits"],
                 group["fidelity"],
                 marker="o",
-                label=f"{compiler}",
+                label=label,
             )
 
         if benchmark in ("qft", "multiplier", "qaoa"):
             ax3.set_yscale("log")
 
+        title_bench = tex_safe(str(benchmark).upper())
         ax.set_xlabel(r"Qubits ($x$)")
-        ax.set_title(f"{benchmark.upper()} - Transitions")
+        ax.set_title(f"{title_bench} - Transitions")
         ax.grid(True, linestyle="--", alpha=0.5)
         ax.legend()
 
         ax2.set_xlabel(r"Qubits ($x$)")
-        ax2.set_title(f"{benchmark.upper()} - Execution Time (µs)")
+        ax2.set_title(f"{title_bench} - Execution Time (µs)")
         ax2.grid(True, linestyle="--", alpha=0.5)
         ax2.legend()
 
         ax3.set_xlabel(r"Qubits ($x$)")
-        ax3.set_title(f"{benchmark.upper()} - Fidelity")
+        ax3.set_title(f"{title_bench} - Fidelity")
         ax3.grid(True, linestyle="--", alpha=0.5)
         ax3.legend()
 
@@ -192,7 +266,6 @@ def plotter(csv, output_path: Path):
         plt.close(fig)
         plt.close(fig2)
         plt.close(fig3)
-
 
 def _render_monochrome_dots(image_path: Path, width: int = 34, threshold: int = 95) -> list[str]:
     dots = [(0, 0, 1), (0, 1, 2), (0, 2, 4), (0, 3, 64), (1, 0, 8), (1, 1, 16), (1, 2, 32), (1, 3, 128)]
@@ -289,7 +362,6 @@ def print_adaptive_header(
         for line in info_lines:
             print(f"  {line}")
 
-
 # transpilers
 def transpilation(qc: str | QuantumCircuit, output_path: Path, qc_name: str = "") -> None:
     custom_gates = [
@@ -340,24 +412,22 @@ def transpilation(qc: str | QuantumCircuit, output_path: Path, qc_name: str = ""
     output_path.mkdir(parents=True, exist_ok=True)
     qasm2.dump(transpiled_circuit, output_path / f"{qc_name}.qasm")
 
-
 def batch_transpiler(benchmarks: dict[str, tuple[str, list[int]]]) -> None:
-    for directory, (circuit, sizes) in benchmarks.items():
+    for circuit, (directory, sizes) in benchmarks.items():
         for size in sizes:
             circuit_label = f"{circuit}_n{size}"
             if (CIRCUIT_INPUT / directory / f"{circuit_label}.qasm").is_file():
-                return
+                continue
 
             if "regular" in circuit:
                 qc = generate_3regular_circuit(size)
                 circuit_label = f"3regular_n{size}"
-                transpilation(qc, CIRCUIT_INPUT / "3regular", circuit_label)
+                transpilation(qc, CIRCUIT_INPUT / directory, circuit_label)
                 continue
 
             qc = get_benchmark(circuit, BenchmarkLevel.INDEP, size)
             circuit_label = f"{circuit}_n{size}"
             transpilation(qc, CIRCUIT_INPUT / directory, circuit_label)
-
 
 def generate_3regular_circuit(num_qubits: int, seed: int = 42) -> QuantumCircuit:
     assert num_qubits % 2 == 0, "Number of qubits must be even for a 3-regular graph."
