@@ -3,9 +3,13 @@ set -e
 
 echo "=== Initializing Thesis Workspace ==="
 
-if [ -d ".git" ] && [ -z "$(ls -A QMAP 2>/dev/null)" ]; then
-    echo "--> Submodules not found. Initializing Git submodules..."
-    git submodule update --init --recursive
+if [ -d ".git" ]; then
+    if [ -z "$(ls -A QMAP 2>/dev/null)" ] || [ -z "$(git -C QMAP status --porcelain 2>/dev/null)" ]; then
+        echo "--> Syncing Git submodules..."
+        git submodule update --init --recursive
+    else
+        echo "--> Local uncommitted changes in QMAP; skipping submodule update."
+    fi
 fi
 
 echo "--> Creating Python 3.12 virtual environment..."
