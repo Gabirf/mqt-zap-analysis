@@ -24,7 +24,7 @@ class Predictor(Protocol):
 
 # instance_id = bench_nN
 META_COLS = ["family", "instance_id", "ips", "reverse"]
-FEATURE_COLS = ["fill_ratio", "parallelism", "avg_degree", "block_width", "corridor_width"]
+FEATURE_COLS = ["fill_ratio", "parallelism", "avg_degree", "interaction_concentration", "block_width", "corridor_width"]
 TARGET_COL = "score"  # normalised transitions
 REQUIRED_COLS = set(META_COLS + FEATURE_COLS + [TARGET_COL])
 
@@ -99,7 +99,7 @@ def model_data_generator(
     for bench, (dir_name, nums) in benchmarks.items():
         for n in nums:
             circuit_path = CIRCUIT_INPUT / dir_name / f"{bench}_n{n}.qasm"
-            ratio, parallelism, columns, avg_degree = utils.extract(ARCH_INPUT / arch, circuit_path)
+            ratio, parallelism, columns, avg_degree, interaction_concentration = utils.extract(ARCH_INPUT / arch, circuit_path)
 
             for ips, rev, bw, cw in config:
                 rows.append({
@@ -112,7 +112,8 @@ def model_data_generator(
                     "parallelism": parallelism,
                     "block_width": bw,
                     "corridor_width": cw,
-                    "avg_degree": avg_degree
+                    "avg_degree": avg_degree,
+                    "interaction_concentration": interaction_concentration
                 })
 
     if bench_path:
@@ -281,7 +282,7 @@ def selector(
                 circuit_path = CIRCUIT_INPUT / dir_name / f"{bench}_n{n}.qasm"
                 arch_path = ARCH_INPUT / arch
 
-                ratio, parallelism, _, avg_degree = utils.extract(arch_path, circuit_path)
+                ratio, parallelism, _, avg_degree, interaction_concentration = utils.extract(arch_path, circuit_path)
 
                 for bw, cw in PRUNE_PRESETS:
                     data.append({
@@ -291,7 +292,8 @@ def selector(
                         "parallelism": parallelism,
                         "block_width": bw,
                         "corridor_width": cw,
-                        "avg_degree": avg_degree
+                        "avg_degree": avg_degree,
+                        "interaction_concentration": interaction_concentration
                     })
 
         dataframe = pd.DataFrame(data)

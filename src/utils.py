@@ -11,6 +11,7 @@ from PIL import Image, ImageEnhance, ImageFilter, ImageOps
 import platform
 import shutil
 import json
+from collections import Counter
 
 from qiskit import QuantumCircuit, qasm2, transpile
 from qiskit.circuit.library import SXGate
@@ -65,7 +66,7 @@ def get_two_qubit_layers(qc: QuantumCircuit) -> list[list[tuple[int, int]]]:
 
     return layers
 
-def extract(arch_path: Path, circ_path: Path) -> tuple[float, float, int, float]:
+def extract(arch_path: Path, circ_path: Path) -> tuple[float, float, int, float, float]:
     #Pure arch
 
     with open(arch_path, "r") as f:
@@ -93,12 +94,12 @@ def extract(arch_path: Path, circ_path: Path) -> tuple[float, float, int, float]
     layers = get_two_qubit_layers(qc)
 
     avg_gate_count = 0
-    qubit_interactions: dict[int, set[int]] = {q: set() for q in range(n_qubits)}
+    qubit_interactions: dict[int, Counter[int]] = {q: Counter() for q in range(n_qubits)}
     for layer in layers:
         avg_gate_count += len(layer)
         for q1, q2 in layer:
-            qubit_interactions[q1].add(q2)
-            qubit_interactions[q2].add(q1)
+            qubit_interactions[q1][q2] += 1
+            qubit_interactions[q2][q1] += 1
 
     clustering = [len(interactions) / (n_qubits - 1) for interactions in qubit_interactions.values()]
     avg_degree = sum(clustering) / len(clustering)
@@ -106,9 +107,17 @@ def extract(arch_path: Path, circ_path: Path) -> tuple[float, float, int, float]
     avg_gate_count /= len(layers)
     avg_qubit_count = 2 * avg_gate_count
 
+    hhi_values = [
+        sum((qubit_pair_interaction_count / interactions.total())**2
+        for qubit_pair_interaction_count in interactions.values())
+        for interactions in qubit_interactions.values()
+        if interactions.total() > 0
+    ]
+
+    interaction_concentration = sum(hhi_values) / len(hhi_values)
     parallelism = avg_qubit_count / n_qubits
 
-    return ratio, parallelism, columns, avg_degree
+    return ratio, parallelism, columns, avg_degree, interaction_concentration
 
 # Initialises and writes base information of the batch
 def init_markdown(dir_path: Path, batch_id: int, benchmarks: list[Any], parallel: bool, purpose: str):
